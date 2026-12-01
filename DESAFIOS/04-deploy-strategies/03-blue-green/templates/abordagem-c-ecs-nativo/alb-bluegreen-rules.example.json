@@ -1,0 +1,69 @@
+{
+  "targetGroups": [
+    {
+      "name": "tg-bia-cloud-a",
+      "protocol": "HTTP",
+      "port": 80,
+      "vpcId": "${VPC_ID}",
+      "targetType": "instance",
+      "healthCheckProtocol": "HTTP",
+      "healthCheckPort": "traffic-port",
+      "healthCheckPath": "/api/versao",
+      "healthCheckIntervalSeconds": 30,
+      "healthCheckTimeoutSeconds": 5,
+      "healthyThresholdCount": 5,
+      "unhealthyThresholdCount": 2,
+      "matcher": {
+        "httpCode": "200"
+      }
+    },
+    {
+      "name": "tg-bia-cloud-b",
+      "protocol": "HTTP",
+      "port": 80,
+      "vpcId": "${VPC_ID}",
+      "targetType": "instance",
+      "healthCheckProtocol": "HTTP",
+      "healthCheckPort": "traffic-port",
+      "healthCheckPath": "/api/versao",
+      "healthCheckIntervalSeconds": 30,
+      "healthCheckTimeoutSeconds": 5,
+      "healthyThresholdCount": 5,
+      "unhealthyThresholdCount": 2,
+      "matcher": {
+        "httpCode": "200"
+      }
+    }
+  ],
+  "listenerHttps443": {
+    "loadBalancerArn": "arn:aws:elasticloadbalancing:${AWS_REGION}:${AWS_ACCOUNT_ID}:loadbalancer/app/bia-cloud-alb/${ALB_ID}",
+    "protocol": "HTTPS",
+    "port": 443,
+    "certificates": [
+      {
+        "certificateArn": "arn:aws:acm:${AWS_REGION}:${AWS_ACCOUNT_ID}:certificate/${ACM_CERT_ID}"
+      }
+    ],
+    "defaultActionProduction": {
+      "type": "forward",
+      "targetGroupArn": "arn:aws:elasticloadbalancing:${AWS_REGION}:${AWS_ACCOUNT_ID}:targetgroup/tg-bia-cloud-a/${TG_A_ID}"
+    },
+    "testRuleHostHeader": {
+      "priority": 10,
+      "conditions": [
+        {
+          "field": "host-header",
+          "values": [
+            "${TEST_HOST_HEADER}"
+          ]
+        }
+      ],
+      "actions": [
+        {
+          "type": "forward",
+          "targetGroupArn": "arn:aws:elasticloadbalancing:${AWS_REGION}:${AWS_ACCOUNT_ID}:targetgroup/tg-bia-cloud-b/${TG_B_ID}"
+        }
+      ]
+    }
+  }
+}

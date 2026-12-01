@@ -50,14 +50,14 @@ graph TD
 
 ## ⚖️ 2. Matriz Comparativa de Estratégias de Deploy
 
-| Dimensão | Rolling Update (Desafio 01) | Rollback & Circuit Breaker (Desafio 02) | Blue/Green Manual (Desafio 03-A) | Blue/Green CodeDeploy (Desafio 03-B) | Blue/Green AI (Desafio 04 - Proposto) |
-|---|---|---|---|---|---|
-| **Mecanismo de Substituição** | Tarefa por tarefa dentro do mesmo serviço ECS. | Tarefa por tarefa com interrupção autônoma sob falhas. | Dois serviços ECS com chaveamento manual no ALB. | Serviço único com par de Target Groups gerenciado. | Par de Target Groups com análise semântica de telemetria. |
-| **Gatilho de Rollback** | Manual via script (`deploy-ecs.sh rollback`). | Automático pelo ECS control plane ao atingir limiar de tarefas falhas. | Manual via alteração de pesos/listeners no ALB. | Automático via falha em testes ou alarmes CloudWatch. | Consultivo: parecer da IA + Hard Guardrails determinísticos. |
-| **Tempo de Recuperação** | Minutos (tempo de registrar task-def anterior e aguardar drain). | Médio (após 3 falhas de container, reverte de forma autônoma). | Quase imediato na camada de rede (tempo de propagação da API ALB). | Rápido (comutação imediata de tráfego de volta ao Blue). | Consultivo (depende da confirmação do operador humano). |
-| **Impacto na Capacidade** | $+100\%$ temporário (`maximumPercent: 200`). | $+100\%$ temporário (`maximumPercent: 200`). | $+100\%$ constante até desligar o serviço Blue. | $+100\%$ temporário durante o `terminationWaitTime`. | $+100\%$ temporário durante janela de auditoria da IA. |
-| **Complexidade Operacional** | Baixa. | Baixa/Média. | Média (gestão de 2 serviços). | Alta (CodeDeploy + AppSpec + IAM). | Muito Alta (Pipelines + Bedrock + Guardrails). |
-| **Status no Laboratório** | ✅ Implementado em código. | 🟢 Homologado na Nuvem (Fase 2) / Em Repouso. | 🟡 Vivenciado em treinamento guiado. | ⚪ Modelado em templates. | ⚪ Arquitetura proposta. |
+| Dimensão | Rolling Update (Desafio 01) | Rollback & Circuit Breaker (Desafio 02) | Blue/Green Manual (Desafio 03-A) | Blue/Green CodeDeploy (Desafio 03-B) | Blue/Green Nativo ECS (Desafio 03-C) | Blue/Green AI (Desafio 04 - Proposto) |
+|---|---|---|---|---|---|---|
+| **Mecanismo de Substituição** | Tarefa por tarefa dentro do mesmo serviço ECS. | Tarefa por tarefa com interrupção autônoma sob falhas. | Dois serviços ECS com chaveamento manual no ALB. | Serviço único com par de Target Groups gerenciado. | Serviço único (`ECS` + `BLUE_GREEN`) alternando `tg-bia-cloud-a`/`b` (`bridge`, `hostPort: 0`). | Par de Target Groups com análise semântica de telemetria. |
+| **Gatilho de Rollback** | Manual via script (`deploy-ecs.sh rollback`). | Automático pelo ECS control plane ao atingir limiar de tarefas falhas. | Manual via alteração de pesos/listeners no ALB. | Automático via falha em testes ou alarmes CloudWatch. | `stop-service-deployment --stop-type ROLLBACK` no bake time ou novo deploy para revisão anterior. | Consultivo: parecer da IA + Hard Guardrails determinísticos. |
+| **Tempo de Recuperação** | Minutos (tempo de registrar task-def anterior e aguardar drain). | Médio (após 3 falhas de container, reverte de forma autônoma). | Quase imediato na camada de rede (tempo de propagação da API ALB). | Rápido (comutação imediata de tráfego de volta ao Blue). | Rápido durante `bakeTimeInMinutes: 3` (reversão de regra no listener `HTTPS:443`). | Consultivo (depende da confirmação do operador humano). |
+| **Impacto na Capacidade** | $+100\%$ temporário (`maximumPercent: 200`). | $+100\%$ temporário (`maximumPercent: 200`). | $+100\%$ constante até desligar o serviço Blue. | $+100\%$ temporário durante o `terminationWaitTime`. | $+100\%$ temporário durante `bakeTimeInMinutes: 3`. | $+100\%$ temporário durante janela de auditoria da IA. |
+| **Complexidade Operacional** | Baixa. | Baixa/Média. | Média (gestão de 2 serviços). | Alta (CodeDeploy + AppSpec + IAM). | Média (sem CodeDeploy; requer `role-bia-cloud-blue-green`). | Muito Alta (Pipelines + Bedrock + Guardrails). |
+| **Status no Laboratório** | ✅ Implementado em código. | 🟢 Homologado na Nuvem (Fase 2) / Em Repouso. | ⚪ Referência teórica. | ⚪ Referência teórica. | 🟢 Homologado na Nuvem / Standby (ALB excluído). | ⚪ Arquitetura proposta. |
 
 ---
 
@@ -66,6 +66,7 @@ graph TD
 1. **Target Group Stickiness:** Desabilitado por padrão (`targetGroupStickinessConfig.enabled: false`) para permitir alternância homogênea e distribuição justa entre targets.
 2. **Deregistration Delay:** Parametrizado em **30 segundos** nos templates (reduzido em relação ao padrão de 300s da AWS) para equilibrar drenagem limpa de requisições em trânsito com agilidade no ciclo de publicação.
 3. **Endpoint de Verificação de Saúde:** A aplicação BIA expõe a rota oficial `/api/versao` para validação de integridade e resposta `HTTP 200`. O caminho `/` atende a interface gráfica React SPA, e caminhos como `/health` são tratados como convenções arquiteturais genéricas.
+4. **Topologia Executada no Blue/Green Nativo (Desafio 03):** Rede `bridge` com **portas dinâmicas (`hostPort: 0`)** nas instâncias EC2, Target Groups `tg-bia-cloud-a` e `tg-bia-cloud-b` (`HTTP:80`, `TargetType: instance`), Security Group `bia-cluster` liberando portas efêmeras (`0-65535/tcp`) a partir de `bia-alb` e **listener único `HTTPS:443`** (regra Default para produção e Host Header para teste).
 
 ---
 

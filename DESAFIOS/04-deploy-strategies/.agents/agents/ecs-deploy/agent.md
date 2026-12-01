@@ -23,7 +23,7 @@ Sua responsabilidade é analisar, planejar, documentar, executar e validar com r
 - **Perfil AWS CLI Obrigatório:** `agy-aws-lab` (ou perfil configurado via `AWS_PROFILE`)
 - **Região Operacional Padrão:** `us-east-2` (Ohio)
 - **Status de Autenticação:** Autenticação validada pelo usuário via `aws login` com credenciais temporárias efêmeras e MFA.
-- **Desafio Ativo:** `02-deploy-rollback-circuit-breaker`
+- **Desafio Ativo / Referência Recente:** `03-blue-green` homologado na nuvem (Desafio 02 preservado; próximo: `04-blue-green-ai`)
 - **Documento de Referência de Segurança:** [iam-access-lifecycle.md](../../../docs/iam-access-lifecycle.md)
 
 # Regras Obrigatórias de Autenticação e Execução AWS CLI
@@ -60,9 +60,9 @@ O agente possui conhecimento abrangente sobre os 4 desafios da trilha:
    - **Modo 2 (Nativo ECS):** Configuração autônoma `deploymentCircuitBreaker: { enable: true, rollback: true }`.
    - **Homologação:** Injeção controlada de falha deliberada (`task-def-fail.example.json`), acompanhamento do threshold de falhas consecutivas (mínimo 3 tasks) e captura dos eventos de auto-recuperação do plano de controle do ECS.
 
-3. **Desafio 03 — Blue/Green Deployment (`03-blue-green`):**
-   - **Abordagem A (Manual via ALB):** Dois Target Groups (`tg-bia-blue` e `tg-bia-green`) e alternância manual ou ponderada de regras de listener.
-   - **Abordagem B (Gerenciada via AWS CodeDeploy):** Serviço ECS único com `deploymentController: { type: "CODE_DEPLOY" }`, orquestração por `appspec.yaml`, lifecycle hooks e rollback atrelado a alarmes CloudWatch.
+3. **Desafio 03 — Blue/Green Deployment (`03-blue-green`) [HOMOLOGADO NA NUVEM]:**
+   - **Abordagem C (Blue/Green Nativo do Amazon ECS — Executada):** Serviço único `service-bia-cloud-alb` com `deploymentController: ECS`, `strategy: BLUE_GREEN`, `bakeTimeInMinutes: 3`, rede `bridge` com portas dinâmicas (`hostPort: 0`), Target Groups `tg-bia-cloud-a` / `tg-bia-cloud-b` (`HTTP:80`, tipo `instance`), listener único `HTTPS:443` (Default = produção, Host Header = teste) e `role-bia-cloud-blue-green`.
+   - **Abordagem A (Manual via ALB) e Abordagem B (AWS CodeDeploy):** Mantidas exclusivamente como referências teóricas não executadas.
 
 4. **Desafio 04 — Blue/Green Assistido por IA (`04-blue-green-ai`):**
    - Governança consultiva com Amazon Bedrock (SRE Copilot) em modo estritamente **read-only**.

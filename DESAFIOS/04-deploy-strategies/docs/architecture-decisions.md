@@ -8,7 +8,7 @@ Este documento registra as decisões formais de arquitetura adotadas na Trilha 4
 
 - [ADR 01: Padrão Rolling Update com minimumHealthyPercent=100 e maximumPercent=200](#adr-01-padrão-rolling-update-com-minimumhealthypercent100-e-maximumpercent200)
 - [ADR 02: Ativação de ECS Deployment Circuit Breaker com Rollback Automático](#adr-02-ativação-de-ecs-deployment-circuit-breaker-com-rollback-automático)
-- [ADR 03: Desacoplamento Blue/Green via Target Groups e Listeners Independentes](#adr-03-desacoplamento-bluegreen-via-target-groups-e-listeners-independentes)
+- [ADR 03: Desacoplamento Blue/Green Nativo do Amazon ECS com Listener Único HTTPS:443 e Portas Dinâmicas](#adr-03-desacoplamento-bluegreen-nativo-do-amazon-ecs-com-listener-único-https443-e-portas-dinâmicas)
 - [ADR 04: Resolução de Segredos via AWS SSM Parameter Store em Task Definitions](#adr-04-resolução-de-segredos-via-aws-ssm-parameter-store-em-task-definitions)
 - [ADR 05: Adoção da Rota `/api/versao` para Health Checks da Aplicação](#adr-05-adoção-da-rota-apiversao-para-health-checks-da-aplicação)
 - [ADR 06: Governança Human-in-the-Loop e Hard Guardrails em Deploys Assistidos por IA](#adr-06-governança-human-in-the-loop-e-hard-guardrails-em-deploys-assistidos-por-ia)
@@ -37,14 +37,14 @@ Este documento registra as decisões formais de arquitetura adotadas na Trilha 4
 
 ---
 
-### ADR 03: Desacoplamento Blue/Green via Target Groups e Listeners Independentes
+### ADR 03: Desacoplamento Blue/Green Nativo do Amazon ECS com Listener Único HTTPS:443 e Portas Dinâmicas
 
-- **Status:** Aprovado / Documentado e Modelado
-- **Contexto:** Grandes atualizações estruturais ou de banco necessitam de testes prévios isolados antes de expor os usuários de produção.
-- **Decisão:** Modelar a arquitetura Blue/Green com dois Target Groups distintos (`tg-bia-blue` e `tg-bia-green`) e listeners dedicados para Produção (porta 80) e Teste (porta 8080).
+- **Status:** Aprovado / Homologado na Nuvem (Blue/Green Nativo ECS)
+- **Contexto:** Grandes atualizações precisam de validação isolada antes do tráfego de produção, evitando a complexidade adicional do AWS CodeDeploy (`appspec.yaml`) e conflitos de porta fixa em instâncias EC2 compartilhadas.
+- **Decisão:** Adotar o **Blue/Green Deployment Nativo do Amazon ECS** (`deploymentController: ECS`, `strategy: BLUE_GREEN`, `bakeTimeInMinutes: 3`) em `service-bia-cloud-alb`, utilizando rede `bridge` com portas dinâmicas (`hostPort: 0`), Target Groups `tg-bia-cloud-a` e `tg-bia-cloud-b` (`HTTP:80`, `TargetType: instance`, health check `/api/versao`), listener único `HTTPS:443` (regra Default para produção e regra por Host Header para teste) e a role `role-bia-cloud-blue-green` (`ecs.amazonaws.com`). As abordagens manual via ALB e CodeDeploy permanecem documentadas como referências teóricas.
 - **Consequências:**
-  - *Positivas:* Permite validação end-to-end em ambiente idêntico ao de produção; cutover e rollback atômicos ou ponderados via Application Load Balancer.
-  - *Negativas:* Duplicação de custos de contêineres e necessidade de controle rigoroso do tempo de término do ambiente antigo.
+  - *Positivas:* Elimina dependência do AWS CodeDeploy; permite múltiplas tasks por instância EC2 sem conflito de porta; mantém janela de `3` minutos (`bakeTimeInMinutes`) para rollback antes do cleanup das tasks anteriores.
+  - *Negativas:* Exige capacidade computacional temporária duplicada ($2 \times \text{desiredCount}$) durante o rollout/bake time e liberação de portas efêmeras (`0-65535/tcp`) do SG do ALB para o SG do cluster EC2.
 
 ---
 

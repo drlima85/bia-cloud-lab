@@ -1,199 +1,143 @@
-# Desafio 03 — Estratégia de Deploy Blue/Green no ECS
+# Desafio 03 — Blue/Green Deployment Nativo no Amazon ECS
 
 > **Projeto:** BIA Cloud Lab — D2NS<br>
-> **Trilha:** Estratégias de Deploy & Resiliência<br>
+> **Trilha:** Estratégias de Deploy & Resiliência (`04-deploy-strategies`)<br>
 > **Referência educacional:** Formação AWS — Henrylle Maia<br>
-> **Implementação e adaptações:** Danilo Lima — D2NS<br>
-> **Status:** 🟡 Documentado & Modelado (Validação via CodeDeploy Planejada na Plataforma)<br>
-> **Adaptações D2NS:** Modelagem arquitetural independente para Blue/Green Manual via ALB (Target Groups ponderados) e Blue/Green Gerenciado via AWS CodeDeploy com AppSpec oficial e análise de capacidade de cluster.
+> **Implementação e Engenharia SRE:** Danilo Lima — D2NS<br>
+> **Status:** 🟢 **Blue/Green Nativo ECS Homologado na Nuvem** | 🛑 **Standby / ALB Desprovisionado ($0,00/h computação)**<br>
+> **Nota de Sanitização:** Contas AWS (`123456789012`), ARNs, endpoints e endereços IP utilizam valores didáticos ou placeholders para conformidade pública.
 
 ---
 
-## 🎯 Objetivo Arquitetural
+## 🎯 1. Objetivo Arquitetural
 
-Implementar e documentar a estratégia de **Blue/Green Deployment** para a aplicação BIA no Amazon ECS, isolando completamente o ambiente de produção atual (**Blue**) do ambiente da nova versão (**Green**). Esse padrão elimina o risco de indisponibilidade durante atualizações de esquema ou grandes mudanças arquiteturais, viabilizando homologação prévia em ambiente idêntico ao de produção e permitindo comutação de tráfego (*cutover*) e reversão (*rollback*) de forma atômica ou gradual.
+Implementar e validar na AWS a estratégia de **Blue/Green Deployment Nativo do Amazon ECS** (sem AWS CodeDeploy) para a aplicação BIA (`service-bia-cloud-alb`), utilizando instâncias EC2 em rede `bridge` com **portas dinâmicas (`hostPort: 0`)**, dois Target Groups de tipo `instance` (`tg-bia-cloud-a` e `tg-bia-cloud-b`), **listener único `HTTPS:443`** com regras separadas para produção (Default) e homologação (Host Header), e **`bakeTimeInMinutes: 3`**.
 
 ---
 
-## 📊 Matriz de Maturidade e Evidências
+## 📊 2. Matriz de Maturidade, Evidências e Lacunas
 
-Para manter absoluta conformidade técnica e transparência, o nível de maturidade dos componentes desta estratégia está classificado em quatro dimensões:
+Em conformidade com a governança do repositório, o estado técnico está classificado em três categorias estritas:
 
-| Dimensão | Situação | Detalhamento |
+| Categoria | Situação | Detalhamento |
 |---|:---:|---|
-| **Funcionalidade em Templates** | ✅ Implementada | Modelagem arquitetural completa com templates sanitizados e validados para duas abordagens independentes: **Abordagem A (Manual via ALB)** e **Abordagem B (Gerenciada via AWS CodeDeploy)**. |
-| **Execução Histórica** | ✅ Documentada | A prática de alternância entre Target Groups Blue e Green foi vivenciada e executada manualmente via Console AWS durante os laboratórios guiados da Formação AWS. |
-| **Testes Comprovados** | 🟡 Parcial | Validação do conceito de múltiplos Target Groups associados a regras de listener no Application Load Balancer. |
-| **Validações Pendentes** | ⚪ Planejada | **Automação via CodeDeploy e Tráfego Canário:** A orquestração automatizada com `AWS CodeDeploy`, `appspec.yaml`, hooks de teste e rollback automático baseado em CloudWatch Alarms **não** foi executada no ambiente original do BIA Cloud Lab (ambiente desprovisionado). Constitui arquitetura recomendada e modelada para futura implementação. |
+| **Confirmado na AWS (CLI Read-Only)** | ✅ Comprovado | Serviço `service-bia-cloud-alb` configurado com `deploymentController: ECS`, `strategy: BLUE_GREEN`, `bakeTimeInMinutes: 3`, `tg-bia-cloud-a` e `tg-bia-cloud-b` (`HTTP:80`, tipo `instance`, health check `/api/versao`), `role-bia-cloud-blue-green` (trust `ecs.amazonaws.com`), revisões `task-def-bia-cloud-alb:9` (`elasticache-v2`) e `:10` (`2f3b6ab`) em modo `bridge` (`hostPort: 0`), VPC `172.31.0.0/16`, SG `bia-cluster` liberando TCP `0-65535` de `bia-alb`, cronologia de 2 deployments Blue/Green bem-sucedidos e alternância `tg-bia-cloud-b` $\to$ `tg-bia-cloud-a` $\to$ `tg-bia-cloud-b`. |
+| **Documentado / Relatado pelo Operador** | 📝 Registrado | Implementação manual via Console AWS; arquitetura de listener único `HTTPS:443` com regra **Default** para produção e regra por **Host Header** para teste; validação visual entre botão **verde** (`:9`) e botão **roxo** (`:10`); abordagens anteriores (`abordagem-a-manual-alb` e `abordagem-b-codedeploy`) mantidas como referências teóricas não executadas. |
+| **Lacunas de Validação na AWS** | ⚠️ Não Comprovado | 1. **Regras e pesos do Listener `HTTPS:443`:** O ALB `bia-cloud-alb` foi excluído após o encerramento do laboratório (`LoadBalancerNotFound`).<br>2. **Timestamps individuais de `TestTrafficShift` e `ProductionTrafficShift`:** `ecs:ListServiceDeployments`, `ecs:DescribeServiceRevisions` e `cloudtrail:LookupEvents` retornaram `AccessDeniedException` para `AGY-AWS-LAB`.<br>3. **Atributos de Target Group (`deregistration_delay`), Route 53, ACM e Logs detalhados:** Chamadas `elbv2:DescribeTargetGroupAttributes`, `route53:ListHostedZones`, `acm:*`, `iam:List*RolePolicies` e `logs:GetLogEvents` retornaram `AccessDenied`.<br>4. **Zero Downtime:** Não há telemetria HTTP contínua registrada durante os deploys de 30/11 — portanto **não se afirma zero downtime**. |
 
 ---
 
-## 🏗️ Comparativo entre as Abordagens
+## 🏗️ 3. Arquitetura Executada — Blue/Green Nativo do Amazon ECS
 
 ```mermaid
-graph TD
-    subgraph "Abordagem A: Manual via ALB"
-        ALB1["Application Load Balancer"]
-        TG_Blue1["Target Group Blue (v1)"]
-        TG_Green1["Target Group Green (v2)"]
-        ECS_Blue["ECS Service Blue"]
-        ECS_Green["ECS Service Green"]
-
-        ALB1 -->|"Regra Ponderada ou Troca Manual"| TG_Blue1
-        ALB1 -.->|"Teste / Cutover"| TG_Green1
-        TG_Blue1 --> ECS_Blue
-        TG_Green1 --> ECS_Green
+flowchart TD
+    subgraph Clients["Tráfego Externo"]
+        ProdUser["Produção (Regra Default)"]
+        TestUser["Homologação (Host Header de Teste)"]
     end
 
-    subgraph "Abordagem B: Gerenciada via CodeDeploy"
-        ALB2["Application Load Balancer"]
-        ProdListener["Listener Produção :80"]
-        TestListener["Listener Teste :8080"]
-        TG_Blue2["Target Group 1 (Blue)"]
-        TG_Green2["Target Group 2 (Green)"]
-        CodeDeploy["AWS CodeDeploy Controller"]
-        ECSService["ECS Service Único (CODE_DEPLOY)"]
-
-        ProdListener -->|"Tráfego Público (Canary/Linear)"| TG_Blue2
-        TestListener -->|"Smoke Tests Pré-Cutover"| TG_Green2
-        CodeDeploy -->|"Orquestra Troca e Hooks"| ALB2
-        CodeDeploy -->|"Gerencia Task Replacement"| ECSService
-        TG_Blue2 --> ECSService
-        TG_Green2 --> ECSService
+    subgraph Edge["ALB (HTTPS:443 — Listener Único)"]
+        ALB["Application Load Balancer<br/>bia-cloud-alb (us-east-2)"]
+        L443["Listener HTTPS:443<br/>Certificado ACM"]
+        RuleDefault["Production Listener Rule<br/>(Regra Default -> Produção)"]
+        RuleHost["Test Listener Rule<br/>(Host Header -> Teste Green)"]
     end
+
+    subgraph ECS["Amazon ECS (cluster-bia-app)"]
+        Service["ECS Service: service-bia-cloud-alb<br/>Controller: ECS | Strategy: BLUE_GREEN<br/>Bake Time: 3 min | Role: role-bia-cloud-blue-green"]
+        TGA["tg-bia-cloud-a<br/>HTTP:80 | Type: instance | HC: /api/versao"]
+        TGB["tg-bia-cloud-b<br/>HTTP:80 | Type: instance | HC: /api/versao"]
+    end
+
+    subgraph Compute["EC2 Bridge + Portas Dinâmicas (VPC 172.31.0.0/16)"]
+        EC2["2x EC2 t3.small (us-east-2a / 2b)<br/>SG bia-cluster: TCP 0-65535 de bia-alb"]
+        Task9["Tasks Rev :9 (elasticache-v2 — Botão Verde)<br/>containerPort 8080 -> hostPort 0 (efêmera)"]
+        Task10["Tasks Rev :10 (2f3b6ab — Botão Roxo)<br/>containerPort 8080 -> hostPort 0 (efêmera)"]
+    end
+
+    ProdUser --> ALB
+    TestUser --> ALB
+    ALB --> L443
+    L443 --> RuleDefault
+    L443 --> RuleHost
+    RuleDefault --> TGB
+    RuleHost -.->|Durante Test/Bake| TGA
+    Service -->|Gerencia regras e TGs| L443
+    TGA --> Task10
+    TGB --> Task9
+    Task9 --> EC2
+    Task10 --> EC2
 ```
 
----
-
-## 🅰️ Abordagem A — Blue/Green Manual via Application Load Balancer (ALB)
-
-Nesta abordagem, o controle do ciclo de vida e do roteamento é gerenciado manualmente ou via scripts pelo operador, utilizando recursos nativos do Application Load Balancer.
-
-### 1. Componentes da Infraestrutura
-- **Dois Target Groups:**
-  - `tg-bia-blue`: Conectado às tarefas da versão em produção (v1).
-  - `tg-bia-green`: Conectado às tarefas da nova versão em homologação (v2).
-- **Dois Serviços ECS Independentes:**
-  - `service-bia-blue`: Mantém as tarefas da versão atual.
-  - `service-bia-green`: Provisionado especificamente para a nova versão.
-- **Listeners do ALB:**
-  - Listener principal (porta 80/443) roteando para o Target Group ativo.
-  - Listener secundário de validação (ex: porta 8080 ou regra baseada em path/header) roteando exclusivamente para o Target Group Green.
-
-### 2. Fluxo Operacional de Validação e Cutover
-1. **Provisionamento do Green:** O serviço `service-bia-green` é criado apontando para a nova Task Definition e registrado no `tg-bia-green`.
-2. **Validação Prévia (Health Checks & Smoke Tests):**
-   - As tarefas Green inicializam e atingem o estado `healthy` no ALB (`GET /api/versao`, rota real documentada da aplicação BIA; `/health` é mantido em discussões como exemplo arquitetural genérico).
-   - A equipe técnica acessa a aplicação via porta de teste (8080) para validar banco de dados, renderização e rotas críticas antes que qualquer usuário real seja exposto.
-3. **Alternância de Tráfego (Cutover):**
-   - **Opção I (Imediata / All-at-Once):** A ação padrão do listener principal é editada de `tg-bia-blue` para `tg-bia-green`. O tráfego passa a ser encaminhado à nova versão.
-   - **Opção II (Ponderada / Weighted):** Utiliza-se a configuração de pesos no listener (ex: 90% Blue / 10% Green), avaliando o comportamento sob carga real antes de mover para 50%/50% e finalmente 0%/100%.
-4. **Descomissionamento Seguro:** Após período de observação (ex: 30 a 60 minutos), o `desiredCount` do `service-bia-blue` é reduzido a zero para economizar recursos.
-
-### 3. Procedimento de Rollback
-- Caso a nova versão apresente falha pós-cutover, o operador simplesmente altera o peso da regra do listener de volta para 100% no `tg-bia-blue`.
-- **Tempo de Recuperação:** Dependente da propagação da chamada de API do ALB e do tempo de conclusão ou corte de conexões TCP ativas, sem garantia empírica pré-determinada, visto que testes formais de latência de chaveamento sob carga não foram executados neste laboratório.
-
-### 4. Limitações e Riscos Operacionais
-- **Intervenção Manual Obrigatória:** Sem automação, a troca e o monitoramento dependem de ação humana.
-- **Custo de Esquecimento:** Risco de manter ambos os serviços ECS ativos indefinidamente após o deploy, duplicando despesas de computação.
-- **Complexidade de Gestão:** Necessidade de manter dois serviços ECS distintos sincronizados quanto a variáveis de ambiente, IAM roles e tags.
+### Decisões Arquiteturais Adotadas na Execução Real
+1. **Blue/Green Nativo ECS (`strategy: BLUE_GREEN`):** Dispensa AWS CodeDeploy e `appspec.yaml`. O próprio Control Plane do ECS gerencia os dois Target Groups, as regras de listener e o tempo de espera (`bakeTimeInMinutes: 3`) utilizando a role `role-bia-cloud-blue-green` (`ecs.amazonaws.com`).
+2. **Rede `bridge` com Portas Dinâmicas (`hostPort: 0`):** Diferente do Desafio 02 (`awsvpc` com `hostPort: 8080`), as revisões `:9` e `:10` de `task-def-bia-cloud-alb` operam em modo `bridge` com porta dinâmica no host, permitindo múltiplas tasks por instância EC2 sem conflito de porta e registrando instâncias nos Target Groups tipo `instance` (`HTTP:80`). O Security Group `bia-cluster` libera `0-65535/tcp` a partir de `bia-alb`.
+3. **Listener Único `HTTPS:443`:** Produção roteada pela regra **Default** e tráfego de pré-cutover isolado por regra **Host Header**, evitando abrir uma segunda porta de listener público no ALB.
 
 ---
 
-## 🅱️ Abordagem B — Blue/Green Gerenciado via AWS CodeDeploy
+## 🔬 4. Evidências Empíricas dos Deployments na AWS
 
-Nesta abordagem recomendada para ambientes corporativos, o ciclo de vida da implantação é completamente orquestrado pelo AWS CodeDeploy integrado nativamente ao Amazon ECS.
+### 4.1. Imagens ECR e Task Definitions (`task-def-bia-cloud-alb`)
+* **Revisão `:9` (Botão Verde):** Imagem `123456789012.dkr.ecr.us-east-2.amazonaws.com/bia-cloud-lab@sha256:65cecfbdb09835fc5c7206a9cb850044579f74b4cb38335366f02922479b63e2` (tag ECR **`elasticache-v2`**).
+* **Revisão `:10` (Botão Roxo):** Imagem `123456789012.dkr.ecr.us-east-2.amazonaws.com/bia-cloud-lab@sha256:530470a6436e78033fdcdd07e89dce77cce5ec7175029245e0749876a6dde17d` (tag ECR **`2f3b6ab`**).
 
-### 1. Componentes da Infraestrutura
-- **Serviço ECS Único:**
-  - O serviço ECS é configurado com `deploymentController: { "type": "CODE_DEPLOY" }`. Não há necessidade de criar dois serviços ECS na AWS.
-- **Application Load Balancer com Dois Listeners:**
-  - **Production Listener (porta 80):** Atende o tráfego público de produção.
-  - **Test Listener (porta 8080):** Direciona exclusivamente para a nova versão durante a fase de validação pré-cutover.
-- **Par de Target Groups:**
-  - O CodeDeploy alterna automaticamente os papéis de Target Group 1 e Target Group 2 a cada deployment.
-- **Deployment Group do CodeDeploy:**
-  - Configura os listeners, os target groups, a política de tráfego e o tempo de término das tarefas antigas.
+### 4.2. Resumo Cronológico dos Eventos Observados (30/11/2026 UTC)
 
-### 2. Estratégias de Deslocamento de Tráfego (Traffic Shifting)
+| Marco | Horário (UTC) | Origem $\to$ Destino | Alternância de Target Groups & Resultado |
+|---|---|---|---|
+| **Falha Inicial** | `13:34:03` – `13:35:01` | Serviço criado (`:9`) | Falha por ausência de instâncias EC2 no cluster (`No Container Instances were found`). |
+| **Baseline `:9`** | `13:43:04` – `13:49:13` | ASG `0 -> 2` / `:9` | 2 tasks iniciadas, 2 targets em **`tg-bia-cloud-b`**, deployment concluído. |
+| **1º Blue/Green** | `21:10:38` – `21:16:38` | **`:9` $\to$ `:10`** (`2f3b6ab`) | Novas tasks registradas em **`tg-bia-cloud-a`** (`21:11:09`); após ~4m27s (compatível com health check + **bake time de 3 min**), cleanup das 2 tasks `:9` e drenagem de **`tg-bia-cloud-b`** (`21:15:36`–`21:15:45`). |
+| **2º Blue/Green** | `21:19:44` – `21:25:11` | **`:10` $\to$ `:9`** (`elasticache-v2`) | Novas tasks registradas em **`tg-bia-cloud-b`** (`21:20:13`); após ~3m55s, cleanup das 2 tasks `:10` e drenagem de **`tg-bia-cloud-a`** (`21:24:08`–`21:24:18`). |
+| **Standby** | `01/12 02:01` – `02:05` | ASG `2 -> 0` / ECS `-> 0` | Tasks paradas, targets desregistrados e instâncias EC2 terminadas; ALB `bia-cloud-alb` excluído posteriormente. |
 
-O CodeDeploy oferece três categorias de estratégias pré-configuradas:
-
-| Estratégia | Descrição | Caso de Uso |
-|---|---|---|
-| `CodeDeployDefault.ECSAllAtOnce` | Transfere 100% do tráfego público para a nova versão assim que os testes forem aprovados. | Releases simples ou ambientes que exigem atualização imediata. |
-| `CodeDeployDefault.ECSLinear10PercentEvery1Minute` | Transfere 10% de tráfego a cada minuto durante 10 minutos. | Avaliação gradual do comportamento da aplicação e consumo de banco de dados. |
-| `CodeDeployDefault.ECSCanary10Percent5Minutes` | Direciona 10% do tráfego na primeira fatia, aguarda 5 minutos e, se estável, migra os 90% restantes. | Releases críticas com tempo de observação antes do cutover completo. |
-
-### 3. O Arquivo AppSpec (`appspec.yaml`) e Ciclo de Vida com Hooks
-
-O arquivo [appspec.example.yaml](templates/abordagem-b-codedeploy/appspec.example.yaml) define o manifesto da implantação no ECS:
-
-```yaml
-version: 0.0
-Resources:
-  - TargetService:
-      Type: AWS::ECS::Service
-      Properties:
-        TaskDefinition: "arn:aws:ecs:us-east-1:123456789012:task-definition/task-def-bia:2"
-        LoadBalancerInfo:
-          ContainerName: "bia-cloud-app"
-          ContainerPort: 8080
-```
-
-Durante o deployment, o CodeDeploy executa uma máquina de estados com hooks opcionais (funções AWS Lambda):
-1. **`BeforeInstall`:** Validações prévias (ex: verificar conectividade com banco ou versão de migração).
-2. **`AfterInstall`:** Tarefas Green provisionadas e registradas no Target Group de teste.
-3. **`AfterAllowTestTraffic`:** Execução automatizada de testes de integração via Test Listener (porta 8080).
-4. **`BeforeAllowTraffic`:** Ajustes finais de cache ou pré-aquecimento antes do tráfego público.
-5. **`AfterAllowTraffic`:** Validação de métricas pós-cutover com tráfego real.
-
-### 4. Rollback Automático e Monitoramento com CloudWatch
-- **Gatilhos de Rollback:**
-  - Falha no health check do Test Listener.
-  - Falha em qualquer função Lambda associada aos lifecycle hooks.
-  - Acionamento de alarmes do Amazon CloudWatch associados ao Deployment Group (ex: taxa de erro HTTP 5XX > 1% ou elevação de latência p95).
-- **Ação Autônoma:** Ao detectar anomalia, o CodeDeploy reverte 100% do tráfego imediatamente para o Target Group Blue e cancela a subida do Green sem intervenção humana.
-- **Término Programado:** Com `terminationWaitTimeInMinutes: 5`, o CodeDeploy mantém as tarefas Blue ativas por 5 minutos após o sucesso da release antes de finalizá-las (`TERMINATE`), garantindo janela de retorno rápido caso necessário.
+> [!NOTE]
+> A linha do tempo forense completa encontra-se em [`docs/EXECUTION-LOG.md`](docs/EXECUTION-LOG.md).
 
 ---
 
-## 💰 Análise de Custos e Capacidade da Infraestrutura
+## ⚖️ 5. Comparativo das Abordagens Blue/Green no ECS
 
-> [!WARNING]
-> **Impacto de Duplicação Temporária de Tarefas (2x Capacity):**<br>
-> Em qualquer estratégia Blue/Green, a versão Blue e a versão Green coexistem durante o período de homologação e drenagem. Isso exige o dobro da capacidade desejada de contêineres ($2 \times \text{desiredCount}$).
-
-### 1. Comportamento no AWS Fargate
-- A infraestrutura serverless provisiona as tarefas adicionais sob demanda.
-- **Impacto Financeiro:** Paga-se proporcionalmente apenas pelos minutos ou horas em que as tarefas adicionais permanecerem ativas (geralmente poucos centavos por deploy).
-
-### 2. Comportamento no ECS com Instâncias EC2
-- O cluster deve possuir vCPU e memória **livres** para comportar todas as tarefas Blue e Green ao mesmo tempo.
-- **Risco de Travamento:** Se o cluster for composto por instâncias fixas e dimensionadas à justa medida (ex: duas instâncias t3.medium já operando a 80% de memória), as novas tarefas Green não conseguirão ser alocadas pelo ECS e permanecerão travadas no status `PROVISIONING` por falta de capacidade no Capacity Provider.
-- **Mitigação:** Configurar o Auto Scaling Group do cluster com Capacity Providers com `managedScaling: ENABLED` ou pré-aquecer instâncias adicionais antes de disparar o deploy Blue/Green.
+| Critério | Abordagem A: Manual via ALB *(Teórica)* | Abordagem B: AWS CodeDeploy *(Teórica)* | Abordagem C: Blue/Green Nativo ECS *(Executada)* |
+|---|:---:|:---:|:---:|
+| **Controlador** | Operador / Script CLI | AWS CodeDeploy (`CODE_DEPLOY`) | **Amazon ECS (`ECS` + `strategy: BLUE_GREEN`)** |
+| **Quantidade de Serviços** | 2 serviços (`blue` e `green`) | 1 serviço | **1 serviço (`service-bia-cloud-alb`)** |
+| **Manifesto Extra** | Não | Obrigatório (`appspec.yaml`) | **Não (configuração nativa no Service)** |
+| **Listeners no ALB** | 1 ou 2 listeners | 2 listeners (Prod + Test) | **1 listener `HTTPS:443` (Default + Host Header)** |
+| **Gerenciamento de TGs** | Manual / pesos | Automático pelo CodeDeploy | **Automático pelo ECS (`role-bia-cloud-blue-green`)** |
+| **Espera Pós-Cutover** | Manual | `terminationWaitTimeInMinutes` | **`bakeTimeInMinutes: 3`** |
+| **Status neste Lab** | ⚪ Referência teórica | ⚪ Referência teórica | 🟢 **Implementada e Homologada na AWS** |
 
 ---
 
-## 📁 Templates Sanitizados Disponíveis
+## 🛠️ 6. Troubleshooting de Engenharia
 
-Os templates foram divididos em pastas exclusivas para não misturar as abordagens:
-
-### Templates da Abordagem A (Manual via ALB)
-- [`templates/abordagem-a-manual-alb/target-groups.example.json`](templates/abordagem-a-manual-alb/target-groups.example.json): Modelo declarativo de referência definindo ambos os Target Groups (`tg-bia-blue` e `tg-bia-green`) com health checks na rota real `/api/versao` (para criação via AWS CLI, cada Target Group é invocado separadamente com `aws elbv2 create-target-group`).
-- [`templates/abordagem-a-manual-alb/listener-rule-weighted.example.json`](templates/abordagem-a-manual-alb/listener-rule-weighted.example.json): Configuração diretamente utilizável com `aws elbv2 modify-listener` para roteamento ponderado no listener do ALB (90% / 10%).
-- [`templates/abordagem-a-manual-alb/ecs-service-blue.example.json`](templates/abordagem-a-manual-alb/ecs-service-blue.example.json): Definição de serviço ECS para a versão Blue, diretamente utilizável via `aws ecs create-service`.
-- [`templates/abordagem-a-manual-alb/ecs-service-green.example.json`](templates/abordagem-a-manual-alb/ecs-service-green.example.json): Definição de serviço ECS para a versão Green, diretamente utilizável via `aws ecs create-service`.
-
-### Templates da Abordagem B (Gerenciada via CodeDeploy)
-- [`templates/abordagem-b-codedeploy/ecs-service-codedeploy.example.json`](templates/abordagem-b-codedeploy/ecs-service-codedeploy.example.json): Serviço ECS único configurado com `deploymentController: { type: "CODE_DEPLOY" }`, utilizável diretamente via `aws ecs create-service`.
-- [`templates/abordagem-b-codedeploy/appspec.example.yaml`](templates/abordagem-b-codedeploy/appspec.example.yaml): Manifesto padronizado AppSpec para orquestração da release no ECS, contendo os 5 hooks de ciclo de vida oficiais suportados pelo CodeDeploy para ECS (executados via funções Lambda opcionais).
-- [`templates/abordagem-b-codedeploy/codedeploy-deployment-group.example.json`](templates/abordagem-b-codedeploy/codedeploy-deployment-group.example.json): Configuração diretamente utilizável via `aws deploy create-deployment-group --cli-input-json`, definindo política linear, par de target groups, listeners de produção/teste e rollback atrelado a alarmes CloudWatch.
+1. **Falha de Alocação Sem Instâncias EC2 (`No Container Instances were found`):**
+   * *Causa:* O serviço `service-bia-cloud-alb` foi criado enquanto o ASG estava em repouso (`DesiredCapacity = 0`).
+   * *Solução:* Escalar o ASG para `2` instâncias `t3.small` (`us-east-2a` e `us-east-2b`), provendo folga para a duplicação temporária de tasks ($2 \times \text{desiredCount}$) durante o Blue/Green.
+2. **Roteamento com Portas Dinâmicas em Modo `bridge`:**
+   * *Requisito:* Com `hostPort: 0`, o Security Group das instâncias (`bia-cluster`) precisa permitir portas efêmeras (`0-65535/tcp`) originadas do Security Group do ALB (`bia-alb`), enquanto os Target Groups operam em `HTTP:80` com `TargetType: instance`.
+3. **Hardening de Segredos Pendente nas Task Definitions:**
+   * *Achado de Auditoria:* As revisões `:9` e `:10` de `task-def-bia-cloud-alb` mantêm `DB_PWD` em texto claro no bloco `environment`. Nos templates sanitizados desta trilha ([`templates/abordagem-c-ecs-nativo/task-def-alb.example.json`](templates/abordagem-c-ecs-nativo/task-def-alb.example.json)), o padrão recomendado utiliza `secrets` via AWS SSM Parameter Store.
 
 ---
 
-## 🔍 Limitações Conhecidas e Próximos Passos
+## 📁 7. Estrutura de Documentação e Templates
 
-1. **Implementação de Pipeline CI/CD:** A automação via AWS CodeDeploy constitui um modelo de referência pronto para ser acoplado a pipelines de entrega contínua (ex: GitHub Actions ou AWS CodePipeline).
-2. **Evolução para Análise de Resiliência com IA:** No próximo estágio ([Desafio 04 — Blue/Green Deployment com IA](../04-blue-green-ai/README.md)), será explorado o uso de agentes Foundation Models (Amazon Bedrock) para validar logs e telemetria antes de autorizar o cutover de tráfego.
+### Documentos Especializados (`docs/`)
+* [`docs/AWS-INVENTORY.md`](docs/AWS-INVENTORY.md): Inventário completo atualizado e sanitizado (ECS, Task Defs `:9`/`:10`, ECR, Target Groups, VPC, SGs, RDS, CloudWatch, IAM).
+* [`docs/EXECUTION-LOG.md`](docs/EXECUTION-LOG.md): Diário cronológico forense da criação do serviço, falha inicial, 1º e 2º deploys Blue/Green e standby.
+* [`docs/GUIA-OPERACIONAL-CLI-ECS.md`](docs/GUIA-OPERACIONAL-CLI-ECS.md): Comandos AWS CLI para Blue/Green nativo do ECS (inspeção, update, `stop-service-deployment` para rollback e standby).
+* [`docs/PRE-DEPLOY-CHECKLIST.md`](docs/PRE-DEPLOY-CHECKLIST.md): Pré-requisitos para reativação do ambiente (incluindo recriação do ALB `bia-cloud-alb`, capacidade EC2 e health checks).
+* [`docs/IAM-ACCESS-REPORT.md`](docs/IAM-ACCESS-REPORT.md): Auditoria IAM de `AGY-AWS-LAB` (permissões comprovadas vs. bloqueadas) e `role-bia-cloud-blue-green`.
+* [`docs/HANDOFF.md`](docs/HANDOFF.md): Resumo executivo de transição, custos em standby e ponte para o [Desafio 04 — Blue/Green AI](../04-blue-green-ai/README.md).
+
+### Templates Sanitizados (`templates/`)
+* **Abordagem C — Blue/Green Nativo ECS (Executada):**
+  * [`templates/abordagem-c-ecs-nativo/ecs-service-bluegreen-native.example.json`](templates/abordagem-c-ecs-nativo/ecs-service-bluegreen-native.example.json)
+  * [`templates/abordagem-c-ecs-nativo/task-def-alb.example.json`](templates/abordagem-c-ecs-nativo/task-def-alb.example.json)
+  * [`templates/abordagem-c-ecs-nativo/alb-bluegreen-rules.example.json`](templates/abordagem-c-ecs-nativo/alb-bluegreen-rules.example.json)
+* **Referências Teóricas Não Executadas:**
+  * [`templates/abordagem-a-manual-alb/`](templates/abordagem-a-manual-alb/) (Blue/Green Manual via ALB)
+  * [`templates/abordagem-b-codedeploy/`](templates/abordagem-b-codedeploy/) (Blue/Green Gerenciado via AWS CodeDeploy)

@@ -1,0 +1,47 @@
+{
+  "cluster": "cluster-bia-app",
+  "serviceName": "service-bia-cloud-alb",
+  "taskDefinition": "task-def-bia-cloud-alb:9",
+  "desiredCount": 2,
+  "launchType": "EC2",
+  "deploymentController": {
+    "type": "ECS"
+  },
+  "deploymentConfiguration": {
+    "strategy": "BLUE_GREEN",
+    "bakeTimeInMinutes": 3,
+    "maximumPercent": 200,
+    "minimumHealthyPercent": 100,
+    "deploymentCircuitBreaker": {
+      "enable": true,
+      "rollback": true
+    }
+  },
+  "loadBalancers": [
+    {
+      "targetGroupArn": "arn:aws:elasticloadbalancing:${AWS_REGION}:${AWS_ACCOUNT_ID}:targetgroup/tg-bia-cloud-a/${TG_A_ID}",
+      "containerName": "bia-cloud-app",
+      "containerPort": 8080,
+      "advancedConfiguration": {
+        "alternateTargetGroupArn": "arn:aws:elasticloadbalancing:${AWS_REGION}:${AWS_ACCOUNT_ID}:targetgroup/tg-bia-cloud-b/${TG_B_ID}",
+        "productionListenerRule": "arn:aws:elasticloadbalancing:${AWS_REGION}:${AWS_ACCOUNT_ID}:listener-rule/app/bia-cloud-alb/${ALB_ID}/${HTTPS_443_LISTENER_ID}/${PROD_DEFAULT_RULE_ID}",
+        "testListenerRule": "arn:aws:elasticloadbalancing:${AWS_REGION}:${AWS_ACCOUNT_ID}:listener-rule/app/bia-cloud-alb/${ALB_ID}/${HTTPS_443_LISTENER_ID}/${TEST_HOST_HEADER_RULE_ID}",
+        "roleArn": "arn:aws:iam::${AWS_ACCOUNT_ID}:role/role-bia-cloud-blue-green"
+      }
+    }
+  ],
+  "placementStrategy": [
+    {
+      "type": "spread",
+      "field": "attribute:ecs.availability-zone"
+    },
+    {
+      "type": "spread",
+      "field": "instanceId"
+    }
+  ],
+  "healthCheckGracePeriodSeconds": 0,
+  "enableECSManagedTags": true,
+  "enableExecuteCommand": false,
+  "availabilityZoneRebalancing": "ENABLED"
+}
